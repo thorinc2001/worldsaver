@@ -2,11 +2,19 @@
 
 Backs up and restores Minecraft Java and Bedrock worlds on Windows 10 and 11.
 
+## Start World Saver
+
+Choose either option:
+
+- **Run from the `worldsaver` folder:** Download and extract the `worldsaver` folder, install Go 1.26 or newer, open a terminal in that folder, and run `go run .`. This starts the app directly from the downloaded source.
+- **Run `Install World Saver.cmd`:** Download the setup script and double-click it. It downloads the Go compiler, builds World Saver from the source bundled in the script, and installs it for your Windows account. It needs an internet connection and about 1 GB of temporary free space; administrator rights are not needed.
+
+The app isn't code-signed, so Windows may show a blue "Windows protected your PC" box: choose **More info**, then **Run anyway**.
+
 ## Use it
 
-1. Run `World Saver.exe`. The app isn't code-signed, so Windows may show a blue "Windows protected your PC" box: choose **More info**, then **Run anyway**.
-2. **Back Up Worlds**: tick the worlds you want, or back up all of them.
-3. **Automatic Backups**: turn on a schedule. This also installs the app for your Windows account (no administrator rights needed) and creates a task named "World Saver Backup" in Windows Task Scheduler.
+1. **Back Up Worlds**: tick the worlds you want, or back up all of them.
+2. **Automatic Backups**: turn on a schedule. This also installs the app for your Windows account (no administrator rights needed) and creates a task named "World Saver Backup" in Windows Task Scheduler.
 
 ## Move to a new PC
 
