@@ -279,3 +279,35 @@ func TestGarbageLevelDat(t *testing.T) {
 		parseNBT(b[:len(b)-i%9], binary.LittleEndian)
 	}
 }
+
+// A damaged world can't be backed up before it is replaced, so its files must stay on the PC.
+func TestReplaceKeepsDamagedWorld(t *testing.T) {
+	p := setup(t)
+	root := filepath.Join(p.Documents, "B")
+	places, ws := Scan(p, nil)
+	for _, ed := range []string{Java, Bedrock} {
+		w := find(t, ws, ed)
+		b, err := BackupWorld(context.Background(), w, root, "manual", np)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, old := range []string{" (old)", " (old 2)"} {
+			if err := os.Remove(filepath.Join(w.Dir, "level.dat")); err != nil {
+				t.Fatal(err)
+			}
+			put(t, filepath.Join(w.Dir, "precious"), []byte(old))
+			if _, err := Restore(context.Background(), p, *b, place(places, w.PlaceID), "replace", root, np); err != nil {
+				t.Fatal(err)
+			}
+			if !isWorld(w.Dir) || isFile(filepath.Join(w.Dir, "precious")) {
+				t.Fatal("the backup was not restored")
+			}
+			if got, err := os.ReadFile(filepath.Join(w.Dir+old, "precious")); err != nil || string(got) != old {
+				t.Fatalf("the damaged world was lost: %q %v", got, err)
+			}
+		}
+	}
+	if _, ws = Scan(p, nil); len(ws) != 2 {
+		t.Errorf("%d worlds listed, want 2", len(ws))
+	}
+}

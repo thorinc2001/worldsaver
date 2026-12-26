@@ -19,12 +19,13 @@ The app isn't code-signed, so Windows may show a blue "Windows protected your PC
 
 1. **Back Up Worlds**: tick the worlds you want, or back up all of them.
 2. **Automatic Backups**: turn on a schedule. This also installs the app for your Windows account (no administrator rights needed) and creates a task named "World Saver Backup" in Windows Task Scheduler.
+3. **Restore Worlds**: tick the worlds you want, or restore all of them. The newest backup of each world is used; choose the button next to a world to pick an older one. If some worlds are already on the PC, you can keep both, skip them or replace them. A replaced world is backed up first; if it is too damaged for that (no `level.dat`), its folder is kept next to the restored world with "(old)" added to the name.
 
 ## Move to a new PC
 
 1. In **Settings**, choose **Copy App to Backup Folder**. Copy that folder to the new PC or a USB drive.
 2. On the new PC, install Minecraft, open it once and sign in.
-3. Run `World Saver.exe`, choose **Restore Worlds**, then **Choose Backup Folder**.
+3. Run `World Saver.exe`, choose **Restore Worlds**, then **Choose Backup Folder**, then **Restore All**.
 
 ## Where worlds are found
 

@@ -613,7 +613,8 @@ func randomFolder() string {
 
 // Restore puts a backup into a worlds folder.
 // If the folder is taken: mode "copy" adds it next to the existing world, mode "replace" swaps it
-// after first saving the existing world as a backup of its own.
+// after first saving the existing world as a backup of its own. A folder that can't be backed up
+// because it has no level.dat is kept next to the restored world as "<folder> (old)".
 func Restore(ctx context.Context, p Paths, b Backup, dest Place, mode, backupRoot string, prog Progress) (name string, err error) {
 	if b.Edition != dest.Edition {
 		return "", errors.New("Java and Bedrock worlds use different formats, so this backup can't go there")
@@ -668,13 +669,23 @@ func Restore(ctx context.Context, p Paths, b Backup, dest Place, mode, backupRoo
 		}
 		return name, os.Rename(tmp, target)
 	}
-	if isWorld(target) {
+	old := filepath.Join(dest.Dir, tmpPrefix+"old-"+randomFolder())
+	saved := isWorld(target)
+	if saved {
 		cur := ReadWorld(p, dest, target)
 		if _, err := BackupWorld(ctx, cur, backupRoot, "before-restore", func(_, _ int64) {}); err != nil {
 			return "", fmt.Errorf("nothing was replaced, because the current world could not be saved first: %w", err)
 		}
 	}
-	old := filepath.Join(dest.Dir, tmpPrefix+"old-"+randomFolder())
+	if !saved {
+		old = target + " (old)"
+		for n := 2; ; n++ {
+			if _, err := os.Lstat(old); os.IsNotExist(err) {
+				break
+			}
+			old = fmt.Sprintf("%s (old %d)", target, n)
+		}
+	}
 	if err := os.Rename(target, old); err != nil {
 		return "", fmt.Errorf("nothing was replaced: %w", ErrInUseOr(err))
 	}
@@ -684,7 +695,9 @@ func Restore(ctx context.Context, p Paths, b Backup, dest Place, mode, backupRoo
 		}
 		return "", err
 	}
-	os.RemoveAll(old)
+	if saved {
+		os.RemoveAll(old)
+	}
 	return name, nil
 }
 

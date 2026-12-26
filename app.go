@@ -176,6 +176,104 @@ func (a *App) backupJob(ws []engine.World) error {
 	})
 }
 
+// restoreItem is what the page sends: one backup and the place it should go to.
+type restoreItem struct{ ID, Dest string }
+
+type restore struct {
+	backup engine.Backup
+	dest   *engine.Place // nil if this PC has no place for it
+}
+
+func (r restore) target() string { return filepath.Join(r.dest.Dir, r.backup.Folder) }
+
+func pathExists(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+func (a *App) restores(items []restoreItem) ([]restore, error) {
+	if len(items) == 0 {
+		return nil, errors.New("no worlds selected")
+	}
+	byID := map[string]engine.Backup{}
+	for _, b := range engine.ListBackups(a.settings().BackupDir) {
+		byID[b.ID] = b
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []restore
+	for _, it := range items {
+		b, ok := byID[it.ID]
+		if !ok {
+			return nil, errors.New("a backup you picked is no longer there")
+		}
+		r := restore{backup: b}
+		for _, p := range a.places {
+			if p.ID == it.Dest {
+				r.dest = &p
+				break
+			}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// restoreJob restores one or more backups. mode says what happens to worlds that are already
+// on this PC: "copy" keeps both, "replace" swaps them, "skip" leaves them alone.
+func (a *App) restoreJob(rs []restore, mode string) error {
+	return a.start("restore", len(rs), func(ctx context.Context) {
+		var total, before int64
+		// Only worlds that were here before the job may be replaced or skipped. Two backups can
+		// share a folder name, and the second must not overwrite the one just restored.
+		old := map[string]bool{}
+		for _, r := range rs {
+			total += r.backup.Bytes + 1
+			if r.dest != nil && pathExists(r.target()) {
+				old[strings.ToLower(r.target())] = true
+			}
+		}
+		root := a.settings().BackupDir
+		for i, r := range rs {
+			if ctx.Err() != nil {
+				break
+			}
+			b, share := r.backup, float64(r.backup.Bytes+1)
+			a.mu.Lock()
+			a.job.Current, a.job.Index = b.Name, i+1
+			a.mu.Unlock()
+			it := engine.RunItem{Name: b.Name, Edition: b.Edition, Status: "ok"}
+			if r.dest == nil {
+				it.Status, it.Message = "failed", "There is no save folder for this world on this PC yet. Install Minecraft, open it once and sign in, then try again."
+			} else if key := strings.ToLower(r.target()); mode == "skip" && old[key] {
+				it.Status, it.Message = "skipped", "Already on this PC."
+			} else {
+				m := "copy"
+				if mode == "replace" && old[key] {
+					m = "replace"
+				}
+				name, err := engine.Restore(ctx, a.pf.Paths(), b, *r.dest, m, root, func(d, t int64) {
+					if t > 0 {
+						a.mu.Lock()
+						a.job.Percent = 100 * (float64(before) + share*min(1, float64(d)/float64(t))) / float64(total)
+						a.mu.Unlock()
+					}
+				})
+				if err != nil {
+					it.Status, it.Message = "failed", friendly(err)
+				} else {
+					it.Name = name
+					if m == "replace" {
+						delete(old, key)
+					}
+				}
+			}
+			before += b.Bytes + 1
+			a.mu.Lock()
+			a.job.Items = append(a.job.Items, it)
+			a.job.Percent = 100 * float64(before) / float64(total)
+			a.mu.Unlock()
+		}
+	})
+}
+
 func inside(child, parent string) bool {
 	r, err := filepath.Rel(parent, child)
 	return err == nil && (r == "." || filepath.IsLocal(r))
@@ -359,6 +457,7 @@ func (a *App) handler() http.Handler {
 	type body struct {
 		ID, Dest, Mode, Title, Start, Path string
 		IDs                                []string
+		Items                              []restoreItem
 		All                                bool
 		Settings                           engine.Settings
 		Schedule                           engine.Schedule
@@ -432,55 +531,28 @@ func (a *App) handler() http.Handler {
 		return nil, a.backupJob(ws)
 	})
 	post("/api/restore", func(b body) (any, error) {
-		bk, ok := a.backup(b.ID)
-		if !ok {
-			return nil, errors.New("that backup is no longer there")
+		rs, err := a.restores(b.Items)
+		if err != nil {
+			return nil, err
 		}
-		a.mu.Lock()
-		var dest *engine.Place
-		for _, p := range a.places {
-			if p.ID == b.Dest {
-				q := p
-				dest = &q
-			}
+		if b.Mode != "copy" && b.Mode != "replace" && b.Mode != "skip" {
+			return nil, errors.New("choose what to do with worlds that are already on this PC")
 		}
-		a.mu.Unlock()
-		if dest == nil {
-			return nil, errors.New("choose where to restore the world")
-		}
-		return nil, a.start("restore", 1, func(ctx context.Context) {
-			a.mu.Lock()
-			a.job.Current, a.job.Index = bk.Name, 1
-			a.mu.Unlock()
-			name, err := engine.Restore(ctx, a.pf.Paths(), bk, *dest, b.Mode, a.settings().BackupDir, func(d, t int64) {
-				if t > 0 {
-					a.mu.Lock()
-					a.job.Percent = min(100, 100*float64(d)/float64(t))
-					a.mu.Unlock()
-				}
-			})
-			it := engine.RunItem{Name: name, Edition: bk.Edition, Status: "ok"}
-			if err != nil {
-				it.Name, it.Status, it.Message = bk.Name, "failed", friendly(err)
-			}
-			a.mu.Lock()
-			a.job.Items = append(a.job.Items, it)
-			a.mu.Unlock()
-		})
+		return nil, a.restoreJob(rs, b.Mode)
 	})
-	// Says whether restoring would land on an existing world, so the app can ask first.
+	// Says which restores would land on an existing world, so the app can ask first.
 	post("/api/restore-check", func(b body) (any, error) {
-		bk, ok := a.backup(b.ID)
-		if !ok {
-			return nil, errors.New("that backup is no longer there")
+		rs, err := a.restores(b.Items)
+		if err != nil {
+			return nil, err
 		}
-		for _, p := range a.places {
-			if p.ID == b.Dest {
-				_, err := os.Lstat(filepath.Join(p.Dir, bk.Folder))
-				return map[string]bool{"exists": err == nil}, nil
+		ids := []string{}
+		for _, r := range rs {
+			if r.dest != nil && pathExists(r.target()) {
+				ids = append(ids, r.backup.ID)
 			}
 		}
-		return nil, errors.New("choose where to restore the world")
+		return map[string][]string{"exists": ids}, nil
 	})
 	post("/api/cancel", func(body) (any, error) {
 		a.mu.Lock()

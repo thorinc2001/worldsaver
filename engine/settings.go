@@ -27,7 +27,7 @@ type Settings struct {
 type RunItem struct {
 	Name    string `json:"name"`
 	Edition string `json:"edition"`
-	Status  string `json:"status"` // ok, unchanged, failed, waiting
+	Status  string `json:"status"` // ok, unchanged, skipped, failed, waiting
 	Message string `json:"message,omitempty"`
 }
 

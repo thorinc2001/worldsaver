@@ -52,7 +52,9 @@ button,input,select{font:inherit;color:inherit}
 .field:focus{border-color:#fff}
 select.field{cursor:pointer;max-width:100%}
 .row{display:grid;grid-template-columns:auto 72px minmax(0,1fr) auto;gap:14px;align-items:center;width:100%;padding:6px 12px 6px 10px;margin-bottom:4px;border:2px solid transparent;background:none;text-align:left;cursor:pointer}
-.row.nocheck{grid-template-columns:72px minmax(0,1fr) auto}
+.pair{display:flex;gap:8px;align-items:center;margin-bottom:4px}
+.pair .row{flex:1;min-width:0;margin:0}
+.pair .btn{flex:none;min-width:132px}
 .row:hover{background:rgba(255,255,255,.07)}
 .row.on{border-color:#c9c9c9;background:rgba(0,0,0,.72)}
 .row img,.row canvas{width:72px;height:72px;object-fit:cover;image-rendering:pixelated;border:1px solid #000;display:block}

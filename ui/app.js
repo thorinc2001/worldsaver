@@ -1,6 +1,6 @@
 'use strict';
 const app = document.getElementById('app'), layer = document.getElementById('layer'), toastEl = document.getElementById('toast');
-let S = null, apps = null, backups = [], picked = new Set(), filter = 'all', query = '', redraw = () => { };
+let S = null, apps = null, backups = [], picked = new Set(), pickedBackups = new Set(), filter = 'all', query = '', redraw = () => { };
 
 function h(tag, props, ...kids) {
   const e = document.createElement(tag);
@@ -131,11 +131,14 @@ function progress(title, after) {
     if (j.state === 'running') { if (j.current) cur.textContent = j.count > 1 ? `${j.current} (${j.index} of ${j.count})` : j.current; setTimeout(tick, 200); return; }
     if (after) after(j);
     await run(refresh)(); redraw();
-    const ok = j.items.filter(i => i.status === 'ok').length, bad = j.items.length - ok, back = j.kind === 'backup';
-    const head = j.stopped ? 'Stopped' : bad ? (ok ? 'Finished with problems' : 'It didn’t work') : back ? 'Worlds Saved!' : 'World Restored!';
-    dialog(head,
-      h('p', { style: 'text-align:center' }, back ? (ok ? `${plural(ok, 'world')} backed up and checked.` : 'No worlds were backed up.') : ok ? `“${j.items[0].name}” is ready to play. If Minecraft is open, restart it to see the world.` : 'Nothing on this PC was changed.'),
-      j.items.length > 1 || bad ? h('div', { class: 'results' }, j.items.map(i => h('div', {}, h('span', { class: i.status === 'ok' ? 'good' : 'bad' }, i.status === 'ok' ? 'Saved ' : 'Failed '), i.name, i.message && h('div', { class: 'dim' }, i.message)))) : null,
+    const num = st => j.items.filter(i => i.status === st).length, ok = num('ok'), skipped = num('skipped'), bad = num('failed'), back = j.kind === 'backup';
+    const head = j.stopped ? 'Stopped' : bad ? (ok ? 'Finished with problems' : 'It didn’t work') : back ? 'Worlds Saved!' : !ok ? 'Nothing to Restore' : ok > 1 ? 'Worlds Restored!' : 'World Restored!';
+    const restart = 'If Minecraft is open, restart it to see ';
+    const text = back ? (ok ? `${plural(ok, 'world')} backed up and checked.` : 'No worlds were backed up.')
+      : !ok ? 'Nothing on this PC was changed.' : ok === 1 ? `“${j.items.find(i => i.status === 'ok').name}” is ready to play. ${restart}the world.` : `${ok} worlds are ready to play. ${restart}them.`;
+    const word = { ok: ['good', back ? 'Saved ' : 'Restored '], skipped: ['dim', 'Skipped '], failed: ['bad', 'Failed '] };
+    dialog(head, h('p', { style: 'text-align:center' }, text),
+      j.items.length > 1 || bad || skipped ? h('div', { class: 'results' }, j.items.map(i => h('div', {}, h('span', { class: word[i.status][0] }, word[i.status][1]), i.name, i.message && h('div', { class: 'dim' }, i.message)))) : null,
       h('div', { class: 'choices' }, btn('Done', closeDialog, '', { 'data-esc': '1' })));
   };
   tick();
@@ -147,47 +150,87 @@ async function chooseBackupFolder() {
   if (!path) return false;
   await api('settings', { settings: { ...S.settings, backupDir: path } }); await refresh(); return true;
 }
+const destsFor = b => S.places.filter(p => p.edition === b.edition && p.target);
+const homeFor = b => { const d = destsFor(b); return d.find(p => p.label === b.source) || d[0]; };
+const placeLabel = p => p.label + (p.custom ? ' (added folder)' : '');
+// Worlds saved before a restore are the ones the player chose to replace, so they are not the first choice.
+const newest = g => g.find(b => b.trigger !== 'before-restore') || g[0];
+
 async function restoreScreen() {
   redraw = run(restoreScreen);
   backups = await api('backups');
   const groups = new Map(); backups.forEach(b => groups.has(b.key) ? groups.get(b.key).push(b) : groups.set(b.key, [b]));
-  const holder = h('div'), bar = h('div');
+  pickedBackups = new Set([...pickedBackups].filter(k => groups.has(k)));
+  const all = [...groups.values()], holder = h('div'), bar = h('div'), foot = h('div', { style: 'display:contents' });
+  const buttons = () => {
+    const n = pickedBackups.size;
+    foot.replaceChildren(
+      btn(n ? `Restore Selected (${n})` : 'Restore Selected', run(() => confirmRestore(all.filter(g => pickedBackups.has(g[0].key)).map(newest))), 'go', { disabled: !n }),
+      btn(`Restore All (${all.length})`, run(() => confirmRestore(all.map(newest))), 'go', { disabled: !all.length }),
+      btn('Choose Backup Folder', run(async () => { if (await chooseBackupFolder()) await restoreScreen(); })), btn('Back', home));
+  };
+  const row = g => {
+    const b = newest(g), on = () => pickedBackups.has(b.key);
+    const e = h('button', { type: 'button', role: 'checkbox', 'aria-checked': String(on()), class: 'row' + (on() ? ' on' : ''),
+      onclick: () => { on() ? pickedBackups.delete(b.key) : pickedBackups.add(b.key); e.setAttribute('aria-checked', String(on())); e.classList.toggle('on', on()); buttons(); } },
+      h('span', { class: 'box' }), picture(b.icon && '/api/backup-icon/' + b.id, b.key),
+      h('span', {}, h('div', { class: 'name' }, b.name), h('div', { class: 'sub' }, `${b.source} · ${b.folder}`), h('div', { class: 'sub' }, modeLine(b))),
+      h('span', { class: 'side' }, h('div', {}, 'Backed up'), h('div', { class: 'sub' }, ago(b.created))));
+    return h('div', { class: 'pair' }, e, btn(plural(g.length, 'backup') + '…', () => versionScreen(g), 'small', { title: 'Pick an older backup, restore somewhere else, or delete', 'aria-label': `${plural(g.length, 'backup')} of ${b.name}` }));
+  };
   const list = () => {
-    const all = [...groups.values()], gs = all.filter(g => matches(g[0]));
+    const gs = all.filter(g => matches(g[0]));
     bar.replaceChildren(filterBar(list, id => all.filter(g => id === 'all' || g[0].edition === id).length));
-    holder.replaceChildren(...(gs.length ? gs.map(g => h('button', { type: 'button', class: 'row nocheck', onclick: () => versionScreen(g) },
-      picture(g[0].icon && '/api/backup-icon/' + g[0].id, g[0].key),
-      h('span', {}, h('div', { class: 'name' }, g[0].name), h('div', { class: 'sub' }, `${g[0].source} · ${g[0].folder}`), h('div', { class: 'sub' }, modeLine(g[0]))),
-      h('span', { class: 'side' }, h('div', {}, plural(g.length, 'backup')), h('div', { class: 'sub' }, 'Newest ' + ago(g[0].created))))) :
+    holder.replaceChildren(...(gs.length ? gs.map(row) :
       [h('div', { class: 'empty' }, all.length ? 'No backups for this edition.' : [h('p', {}, 'There are no backups in this folder yet.'), h('p', { class: 'dim pathtext' }, S.settings.backupDir),
         h('p', {}, 'Moving to a new PC? Copy your backup folder over, or plug in the drive it’s on, then choose it here.')])]));
   };
   query = '';
-  show(screen('Which world do you want to restore?', bar, holder, [btn('Choose Backup Folder', run(async () => { if (await chooseBackupFolder()) await restoreScreen(); })), btn('Back', home)])); list();
+  show(screen('Which worlds do you want to restore?', bar, holder, foot)); list(); buttons();
+}
+async function startRestore(items, mode) {
+  await api('restore', { items, mode });
+  progress(items.length > 1 ? 'Restoring Worlds' : 'Restoring World', () => { pickedBackups.clear(); });
+}
+// Shows where every world will go, and asks once about the ones that are already on this PC.
+async function confirmRestore(bs) {
+  await refresh();
+  const items = bs.map(b => ({ id: b.id, dest: (homeFor(b) || { id: '' }).id }));
+  const taken = new Set((await api('restore-check', { items })).exists), n = taken.size, one = bs.length === 1;
+  const go = (label, mode, cls) => btn(label, run(() => startRestore(items, mode)), cls);
+  dialog(one ? `Restore “${bs[0].name}”?` : `Restore ${bs.length} worlds?`,
+    h('div', { class: 'results', style: 'max-height:200px' }, bs.map(b => {
+      const p = homeFor(b);
+      return h('div', {}, b.name, taken.has(b.id) && h('span', { class: 'warn' }, ' (already on this PC)'),
+        h('div', { class: p ? 'dim' : 'bad' }, p ? `Backup from ${when(b.created)}, to ${placeLabel(p)}` : 'Can’t be restored yet: open Minecraft once on this PC first'));
+    })),
+    n ? h('p', {}, one ? 'This world is already on this PC.' : `${n} of these ${n === 1 ? 'is' : 'are'} already on this PC. What should happen to ${n === 1 ? 'it' : 'them'}?`,
+      h('span', { class: 'dim' }, ' Worlds you replace are backed up first.')) : null,
+    h('div', { class: 'choices' },
+      n ? [go('Keep both', 'copy', 'go'), n < bs.length && go(`Skip ${n === 1 ? 'it' : 'them'}, restore the rest`, 'skip'), go(`Replace ${n === 1 ? 'the world' : 'the worlds'} on this PC`, 'replace', 'danger')]
+        : go(one ? 'Restore World' : 'Restore Worlds', 'copy', 'go'),
+      btn('Cancel', closeDialog, '', { 'data-esc': '1' })));
 }
 function versionScreen(g) {
   redraw = run(restoreScreen);
   let sel = g[0], busy = false;
-  const dests = S.places.filter(p => p.edition === g[0].edition && p.target);
-  const label = p => p.label + (p.custom ? ' (added folder)' : '');
-  const from = dests.find(p => p.label === g[0].source) || dests[0];
-  const dest = h('select', { class: 'field', id: 'dest' }, dests.map(p => h('option', { value: p.id, selected: p === from }, label(p))));
+  const dests = destsFor(g[0]), from = homeFor(g[0]);
+  const dest = h('select', { class: 'field', id: 'dest' }, dests.map(p => h('option', { value: p.id, selected: p === from }, placeLabel(p))));
   const holder = h('div'), kind = { manual: 'Made by you', scheduled: 'Automatic', 'before-restore': 'Saved before a restore' };
   const go = btn('Restore This Backup', run(async () => {
     if (busy) return; busy = true;
     try {
-      const body = { id: sel.id, dest: dest.value };
-      const { exists } = await api('restore-check', body);
-      if (!exists) return await start({ ...body, mode: 'copy' });
+      const items = [{ id: sel.id, dest: dest.value }];
+      const { exists } = await api('restore-check', { items });
+      if (!exists.length) return await startRestore(items, 'copy');
       dialog(`“${sel.name}” is already on this PC`, h('p', {}, `You picked the backup from ${when(sel.created)}.`),
         h('div', { class: 'choices' },
-          btn('Keep both worlds', run(() => start({ ...body, mode: 'copy' })), 'go'),
-          btn('Replace the world on this PC', run(() => start({ ...body, mode: 'replace' })), 'danger'),
+          btn('Keep both worlds', run(() => startRestore(items, 'copy')), 'go'),
+          btn('Replace the world on this PC', run(() => startRestore(items, 'replace')), 'danger'),
           btn('Cancel', closeDialog, '', { 'data-esc': '1' })),
         h('p', { class: 'dim' }, 'If you replace it, the world that’s there now is backed up first.'));
     } finally { busy = false; }
   }), 'go', { disabled: !dests.length });
-  const start = async body => { await api('restore', body); progress('Restoring World'); };
   const del = btn('Delete Backup', () => dialog('Delete this backup?', h('p', {}, `“${sel.name}” from ${when(sel.created)} will be deleted for good. The world on this PC isn’t touched.`),
     h('div', { class: 'choices' }, btn('Delete', run(async () => { await api('delete-backup', { id: sel.id }); closeDialog(); await refresh(); await restoreScreen(); toast('Backup deleted'); }), 'danger'), btn('Cancel', closeDialog, '', { 'data-esc': '1' }))));
   const list = () => holder.replaceChildren(...g.map(b => h('button', { type: 'button', role: 'radio', 'aria-checked': String(b === sel), class: 'ver' + (b === sel ? ' on' : ''), onclick: () => { sel = b; list(); holder.querySelector('.on').focus(); } },
